@@ -1,0 +1,19 @@
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+pythonpath = ["."]
+testpaths = ["tests", "modules"]
+norecursedirs = [".venv", "venv", "__pycache__", "staticfiles", "media"]
+python_files = ["test_*.py", "*_test.py"]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: tests requiring live PostgreSQL or external services",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+exclude = [".venv", "**/migrations/**"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]

@@ -1,0 +1,24 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL_GATEWAY")
+  schemas  = ["gateway"]
+}
+
+model GatewayRequestLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  correlationId String   @map("correlation_id") @db.VarChar(64)
+  method        String   @db.VarChar(10)
+  path          String   @db.VarChar(512)
+  statusCode    Int      @map("status_code")
+  durationMs    Int      @map("duration_ms")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([correlationId])
+  @@index([createdAt])
+  @@map("gateway_request_logs")
+  @@schema("gateway")
+}
