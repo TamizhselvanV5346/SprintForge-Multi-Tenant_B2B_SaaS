@@ -1,0 +1,180 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: sprintforge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sprintforge}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-local_pg_super_pass}
+      DJANGO_DB_USER: ${DJANGO_DB_USER:-sprintforge_api_user}
+      DJANGO_DB_PASSWORD: ${DJANGO_DB_PASSWORD:-local_api_db_pass}
+      GATEWAY_DB_USER: ${GATEWAY_DB_USER:-sprintforge_gateway_user}
+      GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:-local_gw_db_pass}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres/01-init-schemas.sh:/docker-entrypoint-initdb.d/01-init-schemas.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-sprintforge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: sprintforge-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: sprintforge-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin_local}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin_local_pass}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: sprintforge-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: sprintforge-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DATABASE_URL_DJANGO: postgresql://${DJANGO_DB_USER:-sprintforge_api_user}:${DJANGO_DB_PASSWORD:-local_api_db_pass}@postgres:5432/${POSTGRES_DB:-sprintforge}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health/')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  celery_worker:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: sprintforge-celery-worker
+    restart: unless-stopped
+    command: celery -A config worker -l info
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DATABASE_URL_DJANGO: postgresql://${DJANGO_DB_USER:-sprintforge_api_user}:${DJANGO_DB_PASSWORD:-local_api_db_pass}@postgres:5432/${POSTGRES_DB:-sprintforge}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_beat:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: sprintforge-celery-beat
+    restart: unless-stopped
+    command: celery -A config beat -l info
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DATABASE_URL_DJANGO: postgresql://${DJANGO_DB_USER:-sprintforge_api_user}:${DJANGO_DB_PASSWORD:-local_api_db_pass}@postgres:5432/${POSTGRES_DB:-sprintforge}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  gateway:
+    build:
+      context: .
+      dockerfile: apps/gateway/Dockerfile
+    container_name: sprintforge-gateway
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      GATEWAY_PORT: 4000
+      DJANGO_API_URL: http://api:8000
+      DATABASE_URL_GATEWAY: postgresql://${GATEWAY_DB_USER:-sprintforge_gateway_user}:${GATEWAY_DB_PASSWORD:-local_gw_db_pass}@postgres:5432/${POSTGRES_DB:-sprintforge}?schema=gateway
+    ports:
+      - "${GATEWAY_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:4000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: sprintforge-web
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      VITE_GATEWAY_URL: http://localhost:${GATEWAY_PORT:-4000}
+    ports:
+      - "${WEB_PORT:-5173}:5173"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
